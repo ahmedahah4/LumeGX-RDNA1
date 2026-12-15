@@ -104,6 +104,13 @@ const SPATIAL_FILTER: &str = "ff6fdf23ce0b9048";
 /// screen-space pass, which writes its own hits at full strength) the colour
 /// is scaled by this.
 const DEFAULT_MISS_SCALE: f32 = 0.25;
+/// `CS_DeferredFallbacksAlpha_SkyProbe`: the colour of the reflections of
+/// transparent surfaces (glass) where their rays miss, from the sky's probe.
+/// On a host without ray queries every ray misses, so window glass inside a
+/// house shone with the sky (and, with the exposure of a dark room, went
+/// white). Known by its entry name ([`program_kind`]): behind its dispatch
+/// the colour images it writes are scaled ([`alpha_sky_scale`]).
+const ALPHA_SKY: &str = "CS_DeferredFallbacksAlpha_SkyProbe";
 /// The scales a sweep of it steps through (`LARP_RT_MISS_SWEEP=1`).
 const MISS_SWEEP: [f32; 4] = [0.0, 0.25, 0.5, 1.0];
 
@@ -147,6 +154,77 @@ thread_local! {
     /// dispatch that follows ([`dispatched`]), cleared as the next program's
     /// views are bound.
     static READS_STENCIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The kind of the program whose views were bound last, kept past the
+    /// end of the binding for its dispatch ([`dispatched`]).
+    static BOUND: std::cell::Cell<u8> = const { std::cell::Cell::new(NONE) };
+    /// The images the glass's sky fallback writes as unordered access, as
+    /// its views are bound ([`seen`]); taken by its dispatch.
+    static NAMED_OUTS: std::cell::RefCell<Vec<std::sync::Arc<HostTexture>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The kind of each program by hash, by its entry name ([`program_kind`]).
+    static KINDS: std::cell::RefCell<std::collections::HashMap<String, u8>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Whether the glass's sky fallback is scaled (`LARP_RT_ALPHA_SKY` unset or
+/// not `keep`, on a host without ray queries).
+fn alpha_sky_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !larp_shader::emit::host_ray_queries() && !std::env::var("LARP_RT_ALPHA_SKY").is_ok_and(|v| v.trim() == "keep")
+    })
+}
+
+fn alpha_sweeping() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_RT_ALPHA_SWEEP").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// What the glass's sky reflection keeps: `LARP_RT_ALPHA_SKY=<scale>`, the
+/// sweep (`LARP_RT_ALPHA_SWEEP=1`, the misses' steps), or the opaque misses'
+/// scale ([`miss_scale`]).
+fn alpha_sky_scale() -> f32 {
+    if alpha_sweeping() {
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        let step = START.get_or_init(std::time::Instant::now).elapsed().as_secs() / SWEEP_SECONDS;
+        return MISS_SWEEP[(step as usize) % MISS_SWEEP.len()];
+    }
+    static ASKED: OnceLock<Option<f32>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            std::env::var("LARP_RT_ALPHA_SKY")
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|f| f.is_finite() && *f >= 0.0)
+        })
+        .unwrap_or_else(miss_scale)
+}
+
+/// The kind of a program known by its entry name rather than its hash
+/// (both source versions of a pass carry one name), worked out once a hash
+/// a thread.
+fn program_kind(shader: &crate::pipeline::Shader) -> u8 {
+    if !alpha_sky_on() && !volumes_on() {
+        return NONE;
+    }
+    KINDS.with_borrow_mut(|kinds| {
+        if let Some(&k) = kinds.get(shader.hash.as_str()) {
+            return k;
+        }
+        let k = match shader.entry_name() {
+            Some(n) if shader.stage == "compute" && volumes_on() && (n.starts_with(ALPHA_VOLUME) || n.starts_with(AIR_VOLUME)) => {
+                let kind = if n.starts_with(AIR_VOLUME) { IS_AIR } else { IS_ALPHA_VOLUME };
+                tracing::info!(hash = %shader.hash, name = n, "volume bound: a program found (LARP_AMBIENT_ALPHA, LARP_AMBIENT_AIR)");
+                kind
+            }
+            Some(n) if shader.stage == "compute" && alpha_sky_on() && n.starts_with(ALPHA_SKY) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| tracing::info!(hash = %shader.hash, name = n, "glass reflections: the sky fallback of transparent surfaces found"));
+                IS_ALPHA_SKY
+            }
+            _ => NONE,
+        };
+        kinds.insert(shader.hash.clone(), k);
+        k
+    })
 }
 const NONE: u8 = 0;
 const IS_COMBINE: u8 = 1;
@@ -154,6 +232,20 @@ const IS_GATHER: u8 = 2;
 const IS_BENT_CONES: u8 = 3;
 const IS_RAY_MISS: u8 = 4;
 const IS_PROBES: u8 = 5;
+const IS_ALPHA_SKY: u8 = 6;
+const IS_ALPHA_VOLUME: u8 = 7;
+const IS_AIR: u8 = 8;
+
+/// `CS_SpatialFilterAlpha`: the last program that writes the volume of
+/// light transparent surfaces and particles take (glass railings, windows).
+/// Every probe ray misses on a host without ray queries and brings the
+/// sky's light indoors, so glass in a bank's atrium shone white. Behind it
+/// each cell is held to [`alpha_most`] times the surfaces' mean light.
+const ALPHA_VOLUME: &str = "CS_SpatialFilterAlpha";
+/// `CS_AccumulateLocalLightInscatteringVolume`: the last program that writes
+/// the light the air scatters, lit by the same probes: a blue veil filled a
+/// bank's hall. Behind it each cell is held to [`air_most`] times the mean.
+const AIR_VOLUME: &str = "CS_AccumulateLocalLightInscatteringVolume";
 
 /// The screen probes' temporal resolves (`CS_ScreenProbes_TemporalResolve`,
 /// its `_ReflectiveCaustics` and `_CB` forms, of both its source versions):
@@ -189,6 +281,12 @@ fn probe_step() -> Option<usize> {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     let n = PROBE_OUTS.lock().unwrap_or_else(|e| e.into_inner()).len().max(1);
     let step = (START.get_or_init(std::time::Instant::now).elapsed().as_secs() / SWEEP_SECONDS) as usize % (n + 1);
+    // Said at each change, with the frame, to match captured frames
+    // (`LARP_CAPTURE`) to the image cleared in them.
+    static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+    if LAST.swap(step, Relaxed) != step {
+        tracing::info!(cleared = step, frame = crate::queue::presented(), "screen probes sweep: step (0: none cleared)");
+    }
     step.checked_sub(1)
 }
 
@@ -224,6 +322,31 @@ fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| sweeping() || asked().map_or(DEFAULT_FILL > 0.0 && !larp_shader::emit::host_ray_queries(), |f| f > 0.0))
 }
+
+/// How the surfaces' mean light the fill follows is smoothed
+/// (`LARP_AMBIENT_SMOOTH=<rate>`, the share of a frame's own mean taken a
+/// frame, 0: none, as before; default [`DEFAULT_SMOOTH`]), and the most a
+/// sample counts for, times the mean kept ([`SPIKE_CAP`]). Unsmoothed, at
+/// night the picture lit up for a moment while walking and went back: the
+/// grid of samples (one in 8 x 8 texels) took a lamp or a lit sign in one
+/// frame and not the next, and the fill over the whole picture followed.
+fn smoothing() -> (f32, f32) {
+    static ASKED: OnceLock<f32> = OnceLock::new();
+    let rate = *ASKED.get_or_init(|| {
+        std::env::var("LARP_AMBIENT_SMOOTH")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|r| r.is_finite())
+            .map_or(DEFAULT_SMOOTH, |r| r.clamp(0.0, 1.0))
+    });
+    if rate <= 0.0 || rate >= 1.0 { (0.0, 0.0) } else { (rate, SPIKE_CAP) }
+}
+
+/// The share of a frame's own mean light the kept one takes a frame:
+/// about a third of a second to follow a change at 25 frames a second.
+const DEFAULT_SMOOTH: f32 = 0.1;
+/// A sample counts for at most this many times the mean kept.
+const SPIKE_CAP: f32 = 4.0;
 
 fn asked() -> Option<f32> {
     static ASKED: OnceLock<Option<f32>> = OnceLock::new();
@@ -521,6 +644,9 @@ pub(crate) fn title() -> String {
     if miss_sweeping() {
         t += &format!(" | reflexo {}", miss_scale());
     }
+    if alpha_sweeping() {
+        t += &format!(" | vidro {}", alpha_sky_scale());
+    }
     if probe_sweeping() {
         t += &match probe_step() {
             Some(k) => format!(" | sondas: imagem {} zerada", k + 1),
@@ -532,13 +658,21 @@ pub(crate) fn title() -> String {
 
 /// The stage of program `hash` has its views bound now (`crate::draw`);
 /// `None` when that is over.
-pub(crate) fn binding(hash: Option<&str>) {
-    if !on() && !reflections_cleared() && !probe_sweeping() {
+pub(crate) fn binding(shader: Option<&crate::pipeline::Shader>) {
+    if !on() && !reflections_cleared() && !probe_sweeping() && !alpha_sky_on() {
         return;
     }
-    if hash.is_some() {
+    if let Some(shader) = shader {
         READS_STENCIL.set(false);
+        let kind = program_kind(shader);
+        BOUND.set(kind);
+        if matches!(kind, IS_ALPHA_SKY | IS_ALPHA_VOLUME | IS_AIR) {
+            NAMED_OUTS.with_borrow_mut(Vec::clear);
+            CURRENT.set(kind);
+            return;
+        }
     }
+    let hash = shader.map(|s| s.hash.as_str());
     let now = match hash {
         Some(COMBINE) if on() => IS_COMBINE,
         Some(GATHER) if on() => IS_GATHER,
@@ -548,6 +682,167 @@ pub(crate) fn binding(hash: Option<&str>) {
         _ => NONE,
     };
     CURRENT.set(now);
+}
+
+/// An image the glass's sky fallback writes: kept for its dispatch if it is
+/// a 2D image of colour ([`alpha_colour`]); each said once (up to 16).
+fn alpha_out(copy: &std::sync::Arc<HostTexture>) {
+    // SAFETY: a live resource.
+    let d = unsafe { copy.texture.GetDesc() };
+    let taken = alpha_colour(d.Format) && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.DepthOrArraySize == 1;
+    {
+        static SAID: Mutex<Vec<(u64, u32, i32, u16)>> = Mutex::new(Vec::new());
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (d.Width, d.Height, d.Format.0, d.DepthOrArraySize);
+        if said.len() < 16 && !said.contains(&key) {
+            said.push(key);
+            tracing::info!(
+                size = format_args!("{}x{}", d.Width, d.Height),
+                format = d.Format.0,
+                layers = d.DepthOrArraySize,
+                taken,
+                scale = alpha_sky_scale(),
+                "glass reflections: an image the sky fallback writes (LARP_RT_ALPHA_SKY)"
+            );
+        }
+    }
+    if taken {
+        NAMED_OUTS.with_borrow_mut(|o| {
+            if !o.iter().any(|k| std::sync::Arc::ptr_eq(k, copy)) {
+                o.push(copy.clone());
+            }
+        });
+    }
+}
+
+/// The most light a cell of the glass's volume keeps, as a multiple of the
+/// surfaces' mean light (`LARP_AMBIENT_ALPHA=<multiple>`, 0: the title's;
+/// default 0.5 on a host without ray queries). The bound, and the volume it
+/// is put on, are cgz12345/larp-nomesh-patch's (GPL-3.0-or-later), whose
+/// estimate of the light around is ours here: the fill's mean, smoothed.
+fn alpha_most() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| volume_setting("LARP_AMBIENT_ALPHA", 0.5))
+}
+
+/// The same for the air (`LARP_AMBIENT_AIR`, default 1).
+fn air_most() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| volume_setting("LARP_AMBIENT_AIR", 1.0))
+}
+
+fn volume_setting(name: &str, default: f32) -> f32 {
+    if larp_shader::emit::host_ray_queries() {
+        return 0.0;
+    }
+    match std::env::var(name) {
+        Ok(v) => v.trim().parse::<f32>().ok().filter(|f| f.is_finite() && *f > 0.0).unwrap_or(0.0),
+        Err(_) => default,
+    }
+}
+
+/// Whether either volume is bounded (it needs the fill's mean).
+fn volumes_on() -> bool {
+    on() && (alpha_most() > 0.0 || air_most() > 0.0)
+}
+
+/// A volume the glass's or the air's program writes: kept for its dispatch
+/// if it is a 3D image of light ([`volume_format`]); each said once.
+fn volume_out(copy: &std::sync::Arc<HostTexture>, kind: u8) {
+    // SAFETY: a live resource.
+    let d = unsafe { copy.texture.GetDesc() };
+    let taken = d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D && volume_format(d.Format);
+    {
+        static SAID: Mutex<Vec<(u8, u64, u32, i32, u16)>> = Mutex::new(Vec::new());
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (kind, d.Width, d.Height, d.Format.0, d.DepthOrArraySize);
+        if said.len() < 16 && !said.contains(&key) {
+            said.push(key);
+            tracing::info!(
+                what = if kind == IS_AIR { "the air" } else { "the glass" },
+                size = format_args!("{}x{}x{}", d.Width, d.Height, d.DepthOrArraySize),
+                format = d.Format.0,
+                dimension = d.Dimension.0,
+                taken,
+                most = if kind == IS_AIR { air_most() } else { alpha_most() },
+                "volume bound: an image its program writes"
+            );
+        }
+    }
+    if taken {
+        NAMED_OUTS.with_borrow_mut(|o| {
+            if !o.iter().any(|k| std::sync::Arc::ptr_eq(k, copy)) {
+                o.push(copy.clone());
+            }
+        });
+    }
+}
+
+fn volume_format(format: DXGI_FORMAT) -> bool {
+    matches!(format, DXGI_FORMAT_R11G11B10_FLOAT | DXGI_FORMAT_R16G16B16A16_FLOAT | DXGI_FORMAT_R32G32B32A32_FLOAT)
+}
+
+/// [`VOLUME`] over `target`, a 3D image the title's last dispatch wrote as
+/// unordered access: each cell's light no more than `most` times the
+/// surfaces' mean (the fill's buffer; nothing done before there is one).
+fn volume_pass(list: &HostList, state: &mut crate::draw::State, target: &std::sync::Arc<HostTexture>, most: f32) {
+    let Some(host) = crate::host::host() else { return };
+    let Some(pass) = pass(&host.device) else { return };
+    let Some(volume) = &pass.volume else { return };
+    // SAFETY: a live resource.
+    let d = unsafe { target.texture.GetDesc() };
+    let (width, height, depth) = (d.Width as u32, d.Height, u32::from(d.DepthOrArraySize));
+    let constants = [most.to_bits(), width, height, depth];
+    let slot = (PASSES.fetch_add(1, Relaxed) % u64::from(VIEWS / 3)) as u32 * 3;
+    let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
+    let write = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        Format: d.Format,
+        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE3D,
+        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+            Texture3D: D3D12_TEX3D_UAV { MipSlice: 0, FirstWSlice: 0, WSize: depth },
+        },
+    };
+    let into = our_barrier(D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
+    let out = our_barrier(D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_ALL_SHADING);
+    let Ok(list7) = list.list.cast::<ID3D12GraphicsCommandList7>() else { return };
+    crate::cardzones::own(list, "layer: volume bound");
+    let l = &list.list;
+    // SAFETY: an open list; slots of our heap; a live texture the list's uses
+    // hold and our own buffer; our heap, root signature and pipeline.
+    unsafe {
+        host.device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&NULL_TEXTURE), cpu(0));
+        host.device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&MASK_READ), cpu(1));
+        host.device.CreateUnorderedAccessView(&target.texture, None::<&ID3D12Resource>, Some(&write), cpu(2));
+        list7.Barrier(&[barrier_group(&into)]);
+        l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+        l.SetComputeRootSignature(&pass.root);
+        l.SetPipelineState(volume);
+        l.SetComputeRoot32BitConstants(0, constants.len() as u32, constants.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) });
+        l.SetComputeRootUnorderedAccessView(2, pass.level.GetGPUVirtualAddress());
+        l.Dispatch(width.div_ceil(8), height.div_ceil(8), depth.div_ceil(2));
+        list7.Barrier(&[barrier_group(&out)]);
+    }
+    list.keep(&target.texture);
+    state.after_foreign(list);
+}
+
+/// The format of reflected colour the glass's sky fallback is scaled in
+/// (that of the reflections' colour, `CS_RayMiss`'s): not its distances,
+/// masks or counters, nor a 16-bit RGBA image, which may be the scene's own
+/// colour (said, not taken).
+fn alpha_colour(format: DXGI_FORMAT) -> bool {
+    format == DXGI_FORMAT_R11G11B10_FLOAT || (format == DXGI_FORMAT_R32_UINT && alpha_packed())
+}
+
+/// Whether the fallback's 32-bit whole-number image is cleared too where the
+/// glass's sky reflection is scaled to nothing (`LARP_RT_ALPHA_PACKED`, on
+/// unless `0`): the title packs light as R9G9B9E5 into such images, which
+/// the scaling pass can only clear, not scale. With the colour image alone
+/// scaled, the glass railings of a bank's atrium still shone white.
+fn alpha_packed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_RT_ALPHA_PACKED").is_ok_and(|v| v.trim() == "0"))
 }
 
 /// An image the probes' resolve writes ([`PROBE_OUTS`]), kept if new and said.
@@ -580,6 +875,18 @@ pub(crate) fn seen(copy: &std::sync::Arc<HostTexture>, unordered: bool) {
     if now == IS_PROBES {
         if unordered {
             probe_out(copy);
+        }
+        return;
+    }
+    if now == IS_ALPHA_SKY {
+        if unordered {
+            alpha_out(copy);
+        }
+        return;
+    }
+    if now == IS_ALPHA_VOLUME || now == IS_AIR {
+        if unordered {
+            volume_out(copy, now);
         }
         return;
     }
@@ -634,6 +941,29 @@ pub(crate) fn seen(copy: &std::sync::Arc<HostTexture>, unordered: bool) {
 pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash: &str) {
     if READS_STENCIL.replace(false) && GIVEN_UP.get().is_none() {
         make_mask(list, state);
+    }
+    let bound = BOUND.replace(NONE);
+    if bound == IS_ALPHA_VOLUME || bound == IS_AIR {
+        let outs = NAMED_OUTS.with_borrow_mut(std::mem::take);
+        let most = if bound == IS_AIR { air_most() } else { alpha_most() };
+        if most > 0.0 && GIVEN_UP.get().is_none() {
+            for target in &outs {
+                volume_pass(list, state, target, most);
+            }
+        }
+        return;
+    }
+    if bound == IS_ALPHA_SKY {
+        let outs = NAMED_OUTS.with_borrow_mut(std::mem::take);
+        let scale = alpha_sky_scale();
+        if scale < 1.0 && GIVEN_UP.get().is_none() {
+            for target in &outs {
+                // SAFETY: a live resource.
+                let format = unsafe { target.texture.GetDesc() }.Format;
+                scale_pass(list, state, target, format, scale, false);
+            }
+        }
+        return;
     }
     if probe_sweeping() && PROBES.contains(&hash) && GIVEN_UP.get().is_none() {
         if let Some(k) = probe_step() {
@@ -704,7 +1034,8 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash: 
     let bent_read = D3D12_SHADER_RESOURCE_VIEW_DESC { Format: DXGI_FORMAT_R10G10B10A2_UNORM, ..read };
     let floor = floor();
     let ceiling = floor_at_ceiling(floor, crate::exposure::upper());
-    let constants = [fill.to_bits(), width, height, power.to_bits(), ceiling.to_bits()];
+    let (rate, cap) = smoothing();
+    let constants = [fill.to_bits(), width, height, power.to_bits(), ceiling.to_bits(), rate.to_bits(), cap.to_bits()];
     // The title's pass wrote the scene's colour as unordered access: its
     // writes before ours, ours before what follows.
     let barrier = |before: D3D12_BARRIER_SYNC, after: D3D12_BARRIER_SYNC| D3D12_GLOBAL_BARRIER {
@@ -762,6 +1093,7 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash: 
             floor,
             floor_in_scene_units = ceiling,
             occlusion_power = power,
+            smoothing = rate,
             sweep = sweeping(),
             "ambient fill: the scene's colour gets the G-buffer's colour times the fill behind CS_ApplyCombinedDeferred \
              (LARP_AMBIENT_FILL)"
@@ -1114,6 +1446,31 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 ";
 
+/// Holds each cell of a volume of light ([`volume_pass`]) to `most` times
+/// the surfaces' mean light (byte 0 of `u1`, written by [`AVERAGE`]; nothing
+/// done while it is 0), its colour kept; a cell not finite is made black.
+/// After cgz12345/larp-nomesh-patch's `clear_air` (GPL-3.0-or-later).
+const VOLUME: &str = r"
+RWTexture3D<float4> volume : register(u0);
+RWByteAddressBuffer level : register(u1);
+cbuffer C : register(b0) { float most; uint width; uint height; uint depth; };
+[numthreads(8, 8, 2)]
+void main(uint3 at : SV_DispatchThreadID)
+{
+    if (at.x >= width || at.y >= height || at.z >= depth) return;
+    float room = asfloat(level.Load(0));
+    if (!(room > 0.0 && room < 65504.0)) return;
+    float cap = most * room;
+    float4 c = volume[at];
+    float has = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+    if (!(has >= 0.0 && has < 65504.0)) {
+        volume[at] = float4(0.0, 0.0, 0.0, c.a);
+        return;
+    }
+    if (has > cap) volume[at] = float4(c.rgb * (cap / has), c.a);
+}
+";
+
 /// The mean light of the surfaces in view, for the fill ([`SOURCE`]): one
 /// group, its threads on a grid of the scene's colour every 8 texels, the
 /// texels whose G-buffer colour is black left out (the sky, the window's
@@ -1124,7 +1481,7 @@ const AVERAGE: &str = r"
 RWTexture2D<float4> scene : register(u0);
 Texture2D<float4> albedo : register(t0);
 RWByteAddressBuffer level : register(u1);
-cbuffer C : register(b0) { float factor; uint width; uint height; float power; };
+cbuffer C : register(b0) { float factor; uint width; uint height; float power; float low; float rate; float cap; };
 groupshared float sums[256];
 groupshared float colours[256];
 groupshared float counts[256];
@@ -1132,6 +1489,12 @@ groupshared float counts[256];
 void main(uint3 t : SV_GroupThreadID)
 {
     uint i = t.y * 16 + t.x;
+    // The mean kept from the frames before (byte 8; 0: none yet). A sample
+    // brighter than `cap` times it counts as that much: at night a lamp's
+    // face or a lit sign the sparse grid lands on in one frame and not the
+    // next made the mean, and the fill over the whole picture, jump.
+    float before = asfloat(level.Load(8));
+    float most = (rate > 0.0 && cap > 0.0 && before > 0.0) ? before * cap : 65504.0;
     float s = 0.0;
     float r = 0.0;
     float n = 0.0;
@@ -1142,7 +1505,7 @@ void main(uint3 t : SV_GroupThreadID)
             float lit = dot(scene[uint2(x, y)].rgb, float3(0.2126, 0.7152, 0.0722));
             // Not finite, or a texel the title wrote no light into: out.
             if (!(lit >= 0.0 && lit < 65504.0)) continue;
-            s += lit;
+            s += min(lit, most);
             // The colour squared, near enough to linear (as the fill takes it).
             r += dot(a * a, float3(0.2126, 0.7152, 0.0722));
             n += 1.0;
@@ -1161,8 +1524,19 @@ void main(uint3 t : SV_GroupThreadID)
         GroupMemoryBarrierWithGroupSync();
     }
     if (i == 0) {
-        level.Store(0, asuint(counts[0] > 0.0 ? sums[0] / counts[0] : 0.0));
-        level.Store(4, asuint(counts[0] > 0.0 ? colours[0] / counts[0] : 0.0));
+        float mean = counts[0] > 0.0 ? sums[0] / counts[0] : 0.0;
+        float colour = counts[0] > 0.0 ? colours[0] / counts[0] : 0.0;
+        // Followed at `rate` a frame (in log2 for the light: a step of
+        // brightness takes as long up as down), not taken at once.
+        if (rate > 0.0 && before > 0.0) {
+            mean = exp2(lerp(log2(before), log2(max(mean, 1e-6)), rate));
+            colour = lerp(asfloat(level.Load(12)), colour, rate);
+        }
+        if (!(mean >= 0.0 && mean < 65504.0)) mean = 0.0;
+        level.Store(0, asuint(mean));
+        level.Store(4, asuint(colour));
+        level.Store(8, asuint(mean));
+        level.Store(12, asuint(colour));
     }
 }
 ";
@@ -1279,6 +1653,9 @@ struct Pass {
     /// [`MASK`]'s, with the same root signature; none where it could not be
     /// made (said once: the misses are scaled everywhere, the rest goes on).
     mask: Option<ID3D12PipelineState>,
+    /// [`VOLUME`]'s, with the same root signature; none where it could not
+    /// be made (said once: the volumes are left as the title writes them).
+    volume: Option<ID3D12PipelineState>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -1411,6 +1788,16 @@ impl Pass {
                     made.map_err(|e| tracing::warn!(error = %e, "interior mask: no pipeline for it, the misses are scaled everywhere"))
                         .ok()
                 });
+            let volume = crate::host::compile(VOLUME, s!("main"), s!("cs_5_1"))
+                .and_then(|code| {
+                    device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: std::mem::transmute_copy(&root),
+                        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                        ..Default::default()
+                    })
+                })
+                .map_err(|e| tracing::warn!(error = %e, "volume bound: no pipeline for it, the volumes are left as they are"))
+                .ok();
             let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
                 NumDescriptors: VIEWS,
@@ -1429,6 +1816,7 @@ impl Pass {
                 clear,
                 clear_uint,
                 mask,
+                volume,
             })
         }
     }

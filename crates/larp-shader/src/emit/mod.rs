@@ -524,23 +524,6 @@ fn learned(hash: u64) -> bool {
 /// and by nothing else: for the translation cache, which keys this per program so that a
 /// program learned later costs only its own translation and pipelines.
 /// Whether the host device is an AMD card (`set_host_amd`, when it is made).
-/// Whether the host GPU is AMD's, for the clean-up passes ([`bitcode::opt`], adapted from
-/// VODKA 0.7.5).
-pub(crate) fn host_is_amd() -> bool {
-    lower::host_is_amd()
-}
-
-/// `LARP_SHADER_OPT` bit of VODKA's host float multiply for legacy multiplies. Never in
-/// [`shader_opt`]: VODKA leaves it off on Radeon cards before the RX 9000 (black spots in
-/// shadows), and this fork runs on an RX 5700 XT.
-pub(crate) const FAST_MUL_LEGACY: u32 = 256;
-/// `LARP_SHADER_OPT` bit of VODKA's fast float math; off here for the same reason.
-pub(crate) const FAST_FP: u32 = 512;
-/// First root SRV register of VODKA's promoted bindings (`LARP_PROMOTE_BINDINGS`), which
-/// this fork does not have: no root SRV of it is at or above this register below
-/// [`sites::SLOT_RTAS`], so the passes that look for one find none.
-pub(crate) const PROMOTED_SRV_BASE: u8 = 128;
-
 pub fn host_is_amd_now() -> bool {
     lower::host_is_amd()
 }

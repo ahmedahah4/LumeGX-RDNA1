@@ -92,6 +92,14 @@ pub(crate) fn kept() -> [u64; 4] {
     ]
 }
 
+impl Shader {
+    /// The program's entry name as its container gives it
+    /// (`CS_RayMiss_de6b91a6_Wrapped`), if found.
+    pub(crate) fn entry_name(&self) -> Option<&str> {
+        make::entry_name(&self.container)
+    }
+}
+
 /// The shared container for `bytes`.
 fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
     shader_hashed(stage, bytes, blake3::hash(bytes))

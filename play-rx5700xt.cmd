@@ -53,20 +53,21 @@ set "HERE=%~dp0"
 set "LARP=%HERE%target\release\larp.exe"
 if not exist "%LARP%" (
   echo Build larp first: cargo build --release -p larp 1>&2
-  exit /b 2
+  pause & exit /b 2
 )
 if not exist "%HERE%target\release\D3D12\D3D12Core.dll" (
   echo The Agility SDK is missing: put D3D12Core.dll and d3d12SDKLayers.dll ^(1.620^) in 1>&2
   echo "%HERE%target\release\D3D12\" 1>&2
-  exit /b 2
+  pause & exit /b 2
 )
 
 set "EXE=%~1"
+if not defined EXE if exist "E:\Grand Theft Auto VI\game_scarlett_master.exe" set "EXE=E:\Grand Theft Auto VI\game_scarlett_master.exe"
 if not defined EXE set "EXE=%HERE%..\GTA6.Xbox.v1.0.2.1\game_scarlett_master.exe"
 if not exist "%EXE%" (
   echo Game not found: "%EXE%" 1>&2
   echo Pass the path to game_scarlett_master.exe. 1>&2
-  exit /b 2
+  pause & exit /b 2
 )
 
 if not defined LARP_STREAM_BUDGET set "LARP_STREAM_BUDGET=2500"

@@ -3809,7 +3809,7 @@ impl State {
         took(crate::list::SITE_BIND_HEAD, head_at);
         crate::drawcalls::piece(crate::drawcalls::Piece::Head, head_same, head_timer);
         for stage in &p.stages {
-            crate::ambient::binding(Some(&stage.shader.hash));
+            crate::ambient::binding(Some(&stage.shader));
             let t = stage.translated();
             let plan = &stage.plan;
             // The title's exposure: its upper bound lowered where asked (`crate::exposure`).

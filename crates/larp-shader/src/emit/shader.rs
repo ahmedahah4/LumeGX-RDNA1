@@ -405,11 +405,6 @@ impl Shader {
 
     pub fn new(pixel: bool) -> Self {
         let mut m = Module::default();
-        // VODKA's clean-up passes keep quad and helper-lane work of a pixel
-        // program as it is only when told it is one.
-        if pixel {
-            m.set_pixel_stage();
-        }
         let void = m.void();
         let i1 = m.int(1);
         let i8 = m.int(8);
@@ -882,30 +877,9 @@ impl Shader {
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
-        // VODKA's clean-up (`bitcode::opt`): fast float math stays off on this
-        // fork's Radeon cards ([`super::FAST_FP`]); the outputs whose values must
-        // stay exact (position, depth, coverage and stencil) are named all the same.
-        let fast_fp = super::shader_opt() & super::FAST_FP != 0;
-        self.m.set_fast_fp(fast_fp);
-        let strict_outputs: Vec<u32> = self
-            .outputs
-            .iter()
-            .enumerate()
-            .filter(|(_, el)| matches!(el.kind, 3 | 4 | 5 | 17 | 18 | 19))
-            .map(|(id, _)| id as u32)
-            .collect();
-        self.m.set_strict_outputs(strict_outputs);
-        self.m.set_allow_fmad_contract(fast_fp);
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
-            if (self.threads.is_some() || self.pixel)
-                && self.mesh.is_none()
-                && self.geometry.is_none()
-                && passes & super::bitcode::opt::GUARDS != 0
-            {
-                self.m.guard_material_work();
-            }
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::WAVE_OPS, used.wave_ops),
@@ -918,11 +892,6 @@ impl Shader {
                 if !used {
                     self.flags &= !flag;
                 }
-            }
-            // VODKA's clean-up can make wave reads of its own (a uniform value
-            // read once for the wave): declared, or the validator refuses.
-            if used.wave_ops {
-                self.flags |= flags::WAVE_OPS;
             }
         }
         let mut resources = None;

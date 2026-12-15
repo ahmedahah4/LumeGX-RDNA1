@@ -2181,26 +2181,6 @@ pub fn set_host_amd(on: bool) {
 }
 
 /// Whether [`set_host_amd`] said the host GPU is AMD.
-/// Whether a `LARP_...` switch is on: unset, or any value but `0`, `off` or `false`
-/// (VODKA's clean-up passes read theirs this way; they are on unless turned off).
-pub(crate) fn env_switch_on(name: &str) -> bool {
-    env_switch_value(std::env::var(name).ok().as_deref())
-}
-
-/// [`env_switch_on`] of a variable's value (`None`: not set).
-pub(crate) fn env_switch_value(value: Option<&str>) -> bool {
-    match value.map(str::trim) {
-        Some(s) => !(s == "0" || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("false")),
-        None => true,
-    }
-}
-
-/// Whether the host GPU is NVIDIA's: VODKA's passes keep some NVIDIA-only choices behind
-/// it. This fork is for Radeon cards and does not tell NVIDIA apart: never.
-pub(crate) fn host_nvidia() -> bool {
-    false
-}
-
 pub(super) fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -2938,10 +2918,6 @@ pub(super) fn host_runs_wave64() -> bool {
 /// The widest waves the host runs, as [`set_host_max_wave`] was told (0: not told): part of
 /// what a translation was made with (the shader cache keys on it).
 pub fn host_max_wave() -> u32 {
-    #[cfg(test)]
-    if let Some(wave32) = TEST_HOST_WAVE32.get() {
-        return if wave32 { 32 } else { 64 };
-    }
     HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 

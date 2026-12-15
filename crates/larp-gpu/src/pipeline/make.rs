@@ -281,7 +281,7 @@ pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, grap
 
 /// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
 /// container holds it (diagnostics, `LARP_LEAVE_OUT_NAMED`).
-fn entry_name(container: &[u8]) -> Option<&str> {
+pub(super) fn entry_name(container: &[u8]) -> Option<&str> {
     const END: &[u8] = b"_Wrapped";
     let end = container.windows(END.len()).position(|w| w == END)? + END.len();
     let start = container[..end]
@@ -2055,8 +2055,8 @@ pub(super) fn skinned_own_pixel(shaders: &[Arc<Shader>]) -> Option<&'static [u8]
     .as_deref()
 }
 
-/// `LARP_LEAVE_OUT_NAMED=<part>[,<part>...]` (a test switch): the parts of mesh programs' title
-/// names (`MSNC_VS_TransformSkinD_9e3a1555_Wrapped`) whose pipelines are left out, as
+/// `LARP_LEAVE_OUT_NAMED=<part>[,<part>...]` (a test switch): the parts of programs' title
+/// names, of any stage (pixel ones too: `PS_AlphaTransmission`), (`MSNC_VS_TransformSkinD_9e3a1555_Wrapped`) whose pipelines are left out, as
 /// `LARP_LEAVE_OUT` leaves out programs by hash; a part such as `TransformSkin` names thousands.
 fn leave_out_named() -> &'static [String] {
     static PARTS: OnceLock<Vec<String>> = OnceLock::new();
@@ -2127,7 +2127,7 @@ fn named_left_out(shaders: &[Arc<Shader>]) -> bool {
     let parts = leave_out_named();
     !parts.is_empty()
         && shaders.iter().any(|s| {
-            s.stage == "mesh" && entry_name(&s.container).is_some_and(|n| parts.iter().any(|p| n.contains(p.as_str())))
+            entry_name(&s.container).is_some_and(|n| parts.iter().any(|p| n.contains(p.as_str())))
         })
 }
 
