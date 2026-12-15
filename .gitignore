@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+
+graphify-out/
+
+# Local runs, logs and backups (never commit game-derived output)
+logs/
+*.log
+/backups/
+*.before-*.exe
