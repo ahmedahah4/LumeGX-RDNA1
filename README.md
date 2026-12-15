@@ -1,18 +1,32 @@
-# larp-amd for RDNA 1 (RX 5700 XT)
+# RX5700XT-Larp
 
-A modified version of [VIctory](https://github.com/Marvisak/VIctory), a
-compatibility layer that runs an Xbox Series title natively on Windows from
-files the user supplies.
+**larp for the AMD Radeon RX 5700 XT (RDNA 1)**: a build of the
+[larp](https://github.com/larpcity/larp) / [VIctory](https://github.com/Marvisak/VIctory) compatibility layer,
+which runs an Xbox Series title natively on Windows from files the user supplies. This build is for
+**graphics cards without mesh shaders, barycentrics or ray tracing**. It is developed and tested on an
+**RX 5700 XT 8 GB with an i5-12400F and 16 GB of RAM**.
 
-This branch is [larp-amd](https://github.com/iceboerg00/larp-amd), the AMD fork of
-[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp), with what it takes to run on
-**graphics cards without mesh shaders, barycentrics or ray tracing**: AMD Radeon RX 5000
-(RDNA 1), tested on an **RX 5700 XT 8 GB**. See [AMD Radeon RX 5000 (RDNA 1)](#amd-radeon-rx-5000-rdna-1)
-and the [CHANGELOG](CHANGELOG.md).
+**This repository contains no game files, code or assets.** You need your own copy of the game. It is
+not affiliated with or endorsed by the game's developer or publisher.
 
-**This repository contains no game files, code or assets.** You need your own
-copy of the game. It is not affiliated with or endorsed by the game's
-developer or publisher.
+| | |
+|---|---|
+| **Card** | AMD Radeon RX 5700 XT (RDNA 1, D3D12 mesh shader tier 0) |
+| **Frame rate** | about **22 fps** in a heavy street (1080p, FSR Quality), GPU-bound; rooms higher |
+| **Mesh shaders** | emulated as compute passes plus our own draws ("mesh records", batched) |
+| **Version** | `1.0.7`, based on larp-amd ([CHANGELOG](CHANGELOG.md)) |
+
+### Quick start
+
+```powershell
+git clone https://github.com/ahmedahah4/RX5700XT-Larp.git
+cd RX5700XT-Larp
+.\build-rx5700xt.cmd                      # fat LTO, AVX2 CPU (x86-64-v3)
+.\play-rx5700xt.cmd "C:\path\to\game_scarlett_master.exe"
+```
+
+Before the first start, add the Agility SDK and FSR DLLs as described in
+[Running on an RX 5700 XT](#running-on-an-rx-5700-xt).
 
 ---
 
@@ -29,7 +43,7 @@ developer or publisher.
 | **[CLI & Environment Variables Reference](docs/environment-variables.md)** | Every `larp.exe` command and `LARP_*` environment switch, the RDNA 1 ones included |
 | **[RX 5700 XT GPU hang log](docs/rx5700xt-records-hang.md)** | The 18 runs that found and fixed the `DXGI_ERROR_DEVICE_HUNG` in draws of mesh records |
 | **[Project map](PROJECT-MAP.md)** | Where each part of the layer lives, for anyone changing the code |
-| **[التوثيق بالعربي (Arabic docs)](docs/ar/)** | [العتاد](docs/ar/HARDWARE-AR.md)، [معمارية RDNA1](docs/ar/RDNA1-ARCH-AR.md)، [التقنيات](docs/ar/TECHNOLOGIES-AR.md)، [خطة النقل](docs/ar/PORTING-PLAN-AR.md)، [تقييم Software RT](docs/ar/SOFTWARE-RT-EVAL-AR.md) |
+| **[Notes in Arabic](docs/ar/)** | Hardware, RDNA 1 architecture, technologies, porting plan, software RT evaluation and [mesh shader research](docs/ar/MESH-RESEARCH-AR.md) |
 | **[Mesh records cost on the RX 5700 XT](docs/plano-2026-12-08-mesh-records.md)** (pt-BR) | Measured runs play23–play40: where the frame's time goes and what each change gave |
 | **[Old Wolf v0.3.3 review](docs/oldwolf-v0.3.3-review.md)** | What an RX 580 fork of VIctory fixed, and what of it applies here |
 
@@ -81,19 +95,14 @@ The first start of a new build compiles the game's pipelines: some 60,000 at the
 with the count shown at the top; what is made is kept on disk. A build whose shader translator
 changed translates every shader again.
 
-### Status (09/12/2026: RX 5700 XT, i3-10105, 16 GB)
+### Status (15/12/2026: RX 5700 XT, i5-12400F, 16 GB)
 
-- The world, peds and vehicles are drawn. No GPU hang since `LARP_PS_NONUNIFORM_FIRST_LANE` (a
-  22-minute run and some ten sessions of 5 to 14 minutes); not yet tested over long play.
-- A heavy street runs at about 13 fps, 18 to 20 with `lod_scale` 0.5 in F10 (now held); rooms at
-  21 to 27. Since indirect mesh executions are batched, the card is busy 46 to 54 ms a frame in
-  the street and the **4-core CPU is the limit**: the title's threads spend some 140 to 160 ms of
-  CPU a frame in the layer's commands, most of it in binds. Spreading that work over more threads
-  made it slower on this CPU (`LARP_HEAP_PASS_THREADS`, 1 by default).
-- Rooms lit by a window no longer blow out white: the ambient fill follows the light in view and
-  the colour of the surfaces, 0.15 being right in both a green kitchen and a white bathroom. How
-  it looks outdoors at 0.15 is not checked yet; `LARP_AMBIENT_FILL_SWEEP=1` steps through fills
-  shown in the window's title, for choosing one by eye.
+- The world, peds and vehicles are drawn, with no GPU hang since `LARP_PS_NONUNIFORM_FIRST_LANE`.
+- A heavy street runs at about **22 fps** at 1080p with FSR Quality (1280x720 inside). The card is busy
+  about 95% of the frame (42 of 45 ms), so the card is the limit, not the CPU.
+- About **19.5 ms** of that frame is the mesh records (their draws 9.0, compute passes 8.8, clamps 1.8) in
+  about 174 batches. What was measured and ruled out (memory traffic, vertex work, pixels, call count) is in
+  [docs/ar/MESH-RESEARCH-AR.md](docs/ar/MESH-RESEARCH-AR.md). The next step is to make batches bigger.
 
 ### Known issues
 
@@ -117,70 +126,21 @@ changed translates every shader again.
 
 ---
 
-## Original Stock Source vs. Enhanced Fork
+## What's New in This Repository
 
-Both the **untouched original `larp` release (`1c2a608`)** and the upstream **Community Enhanced Fork** are preserved upstream:
+- **VODKA 0.7.5's DXIL optimizer** ([skuza-oss/vodka](https://github.com/skuza-oss/vodka), GPL-3.0):
+  register-pressure relief, wave-uniform folding, wide loads, per-program profiles. Every pass has its own
+  switch. Offline on all 66,986 programs of the title, the DXIL is 5.5% smaller and validates as before.
+- **Bigger mesh records batches:** stencil reference and topology no longer close a batch
+  (`LARP_MESH_BATCH_STATE`, +7% fps), and direct `DispatchMesh` calls join the batch
+  (`LARP_MESH_BATCH_DIRECT`, -11% card time per draw).
+- **Measurement tools:** `LARP_MESH_STEPS=1` (what closes each batch), `LARP_MESH_WASTE=1`,
+  `LARP_MESH_PRUNE_REPORT=1`.
+- **Frame-rate governor** (`LARP_LOD_AUTO_FPS=30`, floor `LARP_LOD_AUTO_MIN`), **FSR mip bias**
+  (`LARP_MIP_BIAS`), and a **stream budget that follows free card memory** (`LARP_STREAM_AUTO`).
+- **`build-rx5700xt.cmd`:** fat LTO for AVX2 CPUs.
 
-| Version | Branch / Release | Direct Source ZIP |
-|---|---|---|
-| **Enhanced Fork** | [`main`](https://github.com/gamingwithhomie/larp/tree/main) / [**Latest Release**](https://github.com/gamingwithhomie/larp/releases/latest) | [Download Enhanced Source (.zip)](https://github.com/gamingwithhomie/larp/archive/refs/heads/main.zip) |
-| **Original Stock `larp` (`1c2a608`)** | [`stock-original`](https://github.com/gamingwithhomie/larp/tree/stock-original) / [`v1c2a608-stock-original`](https://github.com/gamingwithhomie/larp/releases/tag/v1c2a608-stock-original) | [Download Stock Source (.zip)](https://github.com/gamingwithhomie/larp/archive/refs/tags/v1c2a608-stock-original.zip) |
-
----
-
-## 5-Step Quick Start
-
-*(For an RX 5000 / RDNA 1 card, see [Running on an RX 5700 XT](#running-on-an-rx-5700-xt) instead.)*
-
-> **Important:** Do **not** run `larp.exe` in an empty folder! You need the full Larp runtime folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\dlss\`, `bin\fsr\`, `bin\shader-replace\`), then replace **`Larp\bin\larp.exe`** with the binary from [**Releases**](https://github.com/gamingwithhomie/larp/releases/latest).
-
-1. **Extract base Larp package** and replace `Larp\bin\larp.exe` with the latest Enhanced `larp.exe`.
-2. **Run `configure.cmd`** and select your unpacked game folder (containing `game_scarlett_master.exe` and `.rpf` files).
-3. **NVIDIA GPUs — Set Shader Heap once** (open **Windows PowerShell as Administrator** and paste one line):
-   ```powershell
-   & "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048
-   ```
-   *(Use `--mb 1024` for 8 GB VRAM cards; no NVIDIA Profile Inspector needed!)*
-4. **Laptops / CPUs with Integrated Graphics:** Go to **Windows Settings > System > Display > Graphics**, add `Larp\bin\larp.exe`, and set it to **High Performance** (your dedicated GPU).
-5. **Launch via `series-s.cmd`** (recommended for 8–12 GB VRAM) or **`series-x.cmd`** (16 GB+ VRAM). **Wait for the shader compilation counter at the top of the window to reach 100%** — keyboard, mouse, and controller input are intentionally held until compilation finishes!
-
----
-
-## Fast Self-Diagnosis (Most Common Issues)
-
-*(Full details and register/offset tables in **[docs/troubleshooting-and-crashes.md](docs/troubleshooting-and-crashes.md)**.)*
-
-| Symptom / Error | Cause & Fix |
-|---|---|
-| **`exit -2005270523`** (`0x887A0005` after loading screen) | **GPU Device Removed.** On NVIDIA, run `& "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048` (or `1024`) from **Admin PowerShell**. On 8–12 GB cards, use `series-s.cmd` and set `stream_budget = 2500` in `options.ini`. |
-| **`DXGI_ERROR_DEVICE_HUNG`** (`0x887A0006`) on an **RX 5000 (RDNA 1)** | Use a build of this branch with `LARP_PS_NONUNIFORM_FIRST_LANE` on (the default there). If a hang comes back, `LARP_SKINNED_RECORDS=0` leaves peds and vehicles out; the next run turns `LARP_D3D12_DRED` on by itself, so send that run's log. |
-| **No mesh shaders / missing geometry on an RX 5000** | Builds without mesh records drop every mesh dispatch there. Build this branch; the log says `mesh programs: run as compute programs`. |
-| **Rooms too dark or blown out on a card without ray tracing** | The ambient fill stands in for ray-traced bounce light: `LARP_AMBIENT_FILL=<share>` (0.15 by default, `0` off), or `LARP_AMBIENT_FILL_SWEEP=1` to pick one by eye. |
-| **`exit -1073741819`** (`0xC0000005` on **AMD RX 9060 XT / 9070 / 9070 XT**) | **AMD `amdxc64` shader compiler crash.** Replace `Larp\bin\larp.exe` with [**v2+**](https://github.com/gamingwithhomie/larp/releases/latest) AND **delete the entire `Larp\cache` folder** before launching so broken cached DXIL is rebuilt. |
-| **`exit -1073740791`** (`WaterTarget: no host copy`) | **Wrong GPU or out of VRAM.** Force `Larp\bin\larp.exe` to **High Performance** in Windows Graphics Settings (fixes laptops/iGPUs), launch `series-s.cmd`, and set `stream_budget = 2000` in `options.ini`. |
-| **`exit -2147483645`** (`+0x3e42541` in `crashes.log` after title screen) | **Missing texture DB file.** Verify `<game_dir>\data\ttdb\graphics\ttdb_graphics.ttpf` (`34,411,776` bytes) exists — some repacks omit the `graphics\` subfolder. |
-| **`exit -2147483645`** (`+0x247af2d` at `System Init`, Frame 0) | **Custom output resolution assert.** **Fixed in [v4+](https://github.com/gamingwithhomie/larp/releases/latest)** (`2560x1440`, `1920x1080`, `1664x936`, `1280x720` now launch cleanly via legacy UI layout + 2 MiB-aligned UI pool sizing). On older builds, delete `resolution = ...` from `settings.ini`. |
-| **`exit -2147483645`** (`+0x2279daa` while loading a save on an 8 GB card) | **The title's deadlock check during a streaming pause.** Fixed here: the lowered stream budget is lent back while the title waits (`LARP_STREAM_LOAN`). |
-| **`Error: no replacement shaders: none of these folders exists`** | You ran `larp.exe` outside the full Larp package. Place `larp.exe` inside **`Larp\bin\`** next to `shader-replace\`, `dlss\`, and `fsr\`, and launch via `series-s.cmd` / `series-x.cmd` (a build of this branch: `play-rx5700xt.cmd` points `LARP_SHADER_REPLACE` at `target\shader-replace`). |
-| **Keyboard / Mouse / Controller doesn't respond at startup** | Wait for the pipeline compilation bar at the top of the screen to finish! For DualSense/controllers, also **close Steam and DS4Windows** so they don't hijack the controller. |
-| **Where is `controls.ini`? / How to transfer Darner saves?** | `controls.ini` is optional — copy [`docs/controls.example.ini`](docs/controls.example.ini) to `Larp\controls.ini` to customize keys. For saves, copy **both** `saves\` and `storage\` into `Larp\data\7952987A\` ([guide](docs/setup-and-quickstart.md#4-migrating-game-saves-darner--victory--foxhound--larp)). |
-| **Missing voice audio on phone calls** | **Fixed in [v5+](https://github.com/gamingwithhomie/larp/releases/latest)** — ported `DECODE_CONVERT_OPUS` + `CONVERT_PCM` sample-rate conversion (`xapu.dll`) and XMA2 overlap carry/resume (`acphal.dll`). Update `Larp\bin\larp.exe` to the latest release. |
-
----
-
-## Reporting Bugs (`larp zip-logs`)
-
-If you hit an issue not covered above, generate a sanitized log archive (your **Windows username is automatically stripped**):
-
-```powershell
-& "C:\path\to\Larp\bin\larp.exe" zip-logs
-```
-
-Attach the generated `Larp\logs\larp-logs-*.zip` to your report, along with your GPU, driver version, CPU, RAM, and launcher (`series-s` / `series-x` / `play-rx5700xt.cmd`).
-
----
-
-## What's Added in This Fork
+## Inherited from larp-amd
 
 ### For cards without mesh shaders, barycentrics or ray tracing (RDNA 1)
 
@@ -250,6 +210,7 @@ into your `Larp\bin\` folder.
 - **[clancy-larp](https://github.com/ka1qux/clancy-larp)** by ka1qux and contributors, for the fed heap in card memory, the streaming pause loan and the automatic device-removed data.
 - **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`) for DualSense HID, button prompts, `nv-profile`, HDR10, exposure, AMD `amdxc64` fixes, mouse and keyboard, and Z-ROX controller hold.
 - **[Old Wolf](https://github.com/bymsec/victory-rx580)** (VIctory for the RX 580), reviewed for its fixes to cards without mesh shaders or ray tracing ([review](docs/oldwolf-v0.3.3-review.md)).
+- **[VODKA](https://github.com/skuza-oss/vodka)** by skuza-oss and contributors (`GPL-3.0`) for the DXIL optimizer passes.
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`) as behavioral reference.
 
 Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
